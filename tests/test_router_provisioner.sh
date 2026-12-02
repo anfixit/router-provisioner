@@ -117,7 +117,7 @@ ordered' "$layout" \
         'env.example documents the hash'
     assert_contains "$envex" 'router-hub.py --hash-password' \
         'env.example says how to get the hash'
-    assert_equal '2.32.2' "$(cat "$PROJECT_DIR/VERSION")" 'version is bumped'
+    assert_equal '2.33.0' "$(cat "$PROJECT_DIR/VERSION")" 'version is bumped'
     assert_contains "$(cat "$PROJECT_DIR/CHANGELOG.md")" '## [2.31.0]' \
         'changelog has the release'
 }
@@ -1543,6 +1543,60 @@ test_hub_errors_are_not_taken_as_delivery() {
     done
 }
 
+test_dns_inbound_cannot_loop() {
+    helper="$PROJECT_DIR/runtime/router-provisioner-netshift-patch"
+    work=$(mktemp -d)
+    generator="$work/netshift"
+
+    # The generator line the guard is anchored to, as NetShift 0.9.9 writes it.
+    mkdir -p "$work/lib"
+    printf 'comma_string_to_json_array() {\n    :\n}\n' > "$work/lib/helpers.sh"
+    cat > "$generator" <<'EOF_GENERATOR'
+#!/bin/sh
+netshift_ipv6_enabled() {
+    return 1
+}
+build_route() {
+    local config
+    config=$(sing_box_cm_add_hijack_dns_route_rule "$config" "protocol" "dns")
+}
+EOF_GENERATOR
+
+    assert_true 'the first run must patch the generator' \
+        env NETSHIFT_BIN="$generator" NETSHIFT_LIB="$work/lib" sh "$helper"
+    patched=$(cat "$generator")
+    assert_contains "$patched" '"$config" "inbound"' \
+        'everything that reaches dns-in must be hijacked by inbound'
+    assert_true 'the patched generator must still parse' sh -n "$generator"
+    assert_false 'a second run must leave the generator alone' \
+        env NETSHIFT_BIN="$generator" NETSHIFT_LIB="$work/lib" sh "$helper"
+
+    # A NetShift without a function the guard calls is left alone: the guard
+    # would make it generate an empty config.
+    cp "$generator" "$work/patched"
+    sed -i.bak '/dns-in loop guard/,/comma_string_to_json_array "\$dns_inbounds_csv"/d' "$generator"
+    rm -f "$work/lib/helpers.sh"
+    assert_false 'a NetShift without comma_string_to_json_array must not be patched' \
+        env NETSHIFT_BIN="$generator" NETSHIFT_LIB="$work/lib" sh "$helper"
+    assert_not_contains "$(cat "$generator")" 'dns-in loop guard' \
+        'the generator must stay unpatched when a function is missing'
+
+    # A generator without the known line is never guessed at.
+    printf '#!/bin/sh\necho changed upstream\n' > "$generator"
+    assert_false 'an unknown generator must not be patched' \
+        env NETSHIFT_BIN="$generator" NETSHIFT_LIB="$work/lib" sh "$helper"
+    assert_equal 'echo changed upstream' "$(sed -n 2p "$generator")" \
+        'an unknown generator must stay byte for byte as it was'
+    rm -rf "$work"
+
+    start=$(cat "$PROJECT_DIR/runtime/router-provisioner-netshift-start")
+    refresh=$(cat "$PROJECT_DIR/runtime/router-provisioner-netshift-refresh")
+    assert_contains "$start" 'router-provisioner-netshift-patch' \
+        'a NetShift upgrade must not lose the guard past the next start'
+    assert_contains "$refresh" 'router-provisioner-netshift-patch' \
+        'the nightly refresh must put the guard back before regenerating'
+}
+
 test_version_comparison
 test_public_key_validation
 test_fetcher_selection
@@ -1591,5 +1645,6 @@ test_replies_reach_the_hub
 test_hub_enroll_token_is_extracted
 test_hub_step_never_aborts_the_run
 test_hub_page_is_wired_into_the_stack
+test_dns_inbound_cannot_loop
 
 printf 'OK: %s assertions\n' "$TEST_COUNT"
