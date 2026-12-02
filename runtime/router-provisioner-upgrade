@@ -114,6 +114,23 @@ restore_pinned_nodes() {
 # answer, already current, a failed install - returns non-zero so the caller
 # does not restart NetShift for nothing: a needless restart drops the pinned
 # node and every long-lived connection with it.
+# NetShift's updater stages a copy of the running binary and the new download
+# in /tmp, which is RAM. sing-box extended is over 90 MB, so on a 256 MB router
+# the two copies cannot fit: the kernel kills the running sing-box for memory,
+# the upgrade fails anyway, and the next night it all happens again. That was
+# mimiraf on 2 December 2026 - two OOM kills in two minutes and a router left
+# with 20 MB free. Refuse up front and say why, rather than take the tunnel
+# down nightly for an upgrade that cannot succeed.
+sing_box_upgrade_fits() {
+    size_kb=$(( $(wc -c < /usr/bin/sing-box 2>/dev/null || echo 0) / 1024 ))
+    available_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)
+    [ -n "$available_kb" ] || return 0
+    needed_kb=$((size_kb * 2 + 32768))
+    [ "$available_kb" -ge "$needed_kb" ] && return 0
+    log "sing-box: upgrade skipped, it needs about $((needed_kb / 1024)) MB of RAM and only $((available_kb / 1024)) MB is available; upgrade it by hand"
+    return 1
+}
+
 upgrade_sing_box() {
     status=$(component_field sing_box '.status')
     if [ -z "$status" ]; then
@@ -129,6 +146,8 @@ upgrade_sing_box() {
         log "sing-box: $(sing_box_version) is current"
         return 1
     fi
+
+    sing_box_upgrade_fits || return 1
 
     latest=$(component_field sing_box '.latest_version')
     before=$(sing_box_version)

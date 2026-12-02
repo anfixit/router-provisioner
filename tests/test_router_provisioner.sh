@@ -117,7 +117,7 @@ ordered' "$layout" \
         'env.example documents the hash'
     assert_contains "$envex" 'router-hub.py --hash-password' \
         'env.example says how to get the hash'
-    assert_equal '2.32.1' "$(cat "$PROJECT_DIR/VERSION")" 'version is bumped'
+    assert_equal '2.32.2' "$(cat "$PROJECT_DIR/VERSION")" 'version is bumped'
     assert_contains "$(cat "$PROJECT_DIR/CHANGELOG.md")" '## [2.31.0]' \
         'changelog has the release'
 }
@@ -1252,6 +1252,10 @@ test_component_upgrade_is_scheduled_and_quiet() {
     # NetShift own installer is interactive and can reset the configuration.
     assert_contains "$upgrade" 'upgrade it by hand' \
         'NetShift itself must be reported, not upgraded unattended'
+    assert_contains "$upgrade" 'sing_box_upgrade_fits || return 1' \
+        'a sing-box upgrade that cannot fit in RAM must not be attempted'
+    assert_contains "$upgrade" "/^MemAvailable:/" \
+        'the RAM check must use available memory, not free memory'
 
     # A router that updates sing-box but never itself carries every fixed bug
     # forward, and the fix then needs someone standing on that network - the
